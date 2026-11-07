@@ -205,6 +205,20 @@
   .alarma { margin-top: 32px; font-size: 15px; color: #3B3835; }
   .alarma a { color: var(--tinta); font-weight: 500; }
   .cargando-datos { margin-top: 24px; color: #6E6964; font-size: 15px; }
+
+  /* Firma del presupuesto */
+  .sello { display: inline-block; margin-top: 10px; font-size: 13px; padding: 3px 10px; border-radius: 12px; border: 1px solid var(--tinta); }
+  .firmar-resumen { margin-top: 18px; padding: 18px 0; border-top: 1px solid var(--linea); border-bottom: 1px solid var(--linea); }
+  .termino { display: flex; gap: 14px; align-items: flex-start; padding: 16px 0; border-bottom: 1px solid var(--linea); cursor: pointer; font-size: 15px; line-height: 1.5; }
+  .termino input { width: 22px; height: 22px; margin-top: 2px; accent-color: var(--tinta); flex: none; }
+  .termino strong { display: block; font-weight: 500; font-size: 16px; margin-bottom: 2px; }
+  .termino span span { color: #57524D; }
+  .lienzo { position: relative; margin-top: 14px; border: 1px dashed var(--taupe); background: #fff; touch-action: none; }
+  .lienzo canvas { display: block; width: 100%; height: 190px; }
+  .lienzo .linea-base { position: absolute; left: 18px; right: 18px; bottom: 42px; border-bottom: 1px solid var(--linea); pointer-events: none; }
+  .lienzo .guia-firma { position: absolute; left: 0; right: 0; bottom: 16px; text-align: center; font-size: 13px; color: #8A847E; pointer-events: none; }
+  .lienzo .enlace { position: absolute; top: 4px; right: 12px; font-size: 14px; }
+  .huella { margin-top: 18px; font: 12px/1.5 ui-monospace, Menlo, monospace; color: #57524D; word-break: break-all; padding: 10px 12px; background: var(--papel); border: 1px solid var(--linea); }
 </style>
 </head>
 <body>
@@ -290,6 +304,12 @@
     <div class="firma"><img class="mono" src="logo-ms.png" alt="" aria-hidden="true"><button class="enlace" type="button" data-ir="inicio">Volver</button></div>
     <h2 class="titulo-detalle">Mis cotizaciones</h2>
     <div id="v-cotizacion"></div>
+  </section>
+
+  <!-- 6b. Firmar un presupuesto -->
+  <section class="pantalla detalle" data-p="firmar" hidden>
+    <div class="firma"><img class="mono" src="logo-ms.png" alt="" aria-hidden="true"><button class="enlace" type="button" data-ir="cotizacion">Volver</button></div>
+    <div id="v-firmar"></div>
   </section>
 
   <!-- 7. Mis citas -->
@@ -577,6 +597,121 @@
     p.textContent = msg;
   }
 
+  // ── 6b. Firma del presupuesto ──
+  let firmaInfo = null, firmaCargando = false;
+  async function cargarFirma() {
+    firmaCargando = true;
+    const d = await api('/api/firma');
+    firmaCargando = false;
+    if (d.ok) { firmaInfo = d; if (!$('[data-p="cotizacion"]').hidden) PINTORES.cotizacion(); }
+  }
+  function firmaHTML(c) {
+    if (!firmaInfo) return '';
+    const e = firmaInfo.estados[c.id] || {};
+    if (e.firmada) return `<p class="sello">✓ Aceptada y firmada el ${esc(fechaCorta(e.fechaFirma))}</p>
+      <button class="enlace" type="button" data-firmado="${esc(c.id)}" style="display:block">Ver documento firmado</button>`;
+    return `<button class="boton" type="button" data-firmar="${esc(c.id)}">Aceptar y firmar</button>`;
+  }
+  function abrirPdf(b64, nombre, ventana) {
+    const bin = atob(b64), u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([u], { type: 'application/pdf' }));
+    if (ventana) { ventana.location = url; return; }
+    const a = document.createElement('a'); a.href = url; a.download = nombre || 'Presupuesto firmado.pdf';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  async function abrirFirmado(id, boton) {
+    const texto = boton.textContent; ocupado(boton, true, 'Abriendo…');
+    const ventana = window.open('', '_blank');
+    const d = await api('/api/firma/' + encodeURIComponent(id) + '/pdf');
+    ocupado(boton, false, texto);
+    if (!d.ok) { if (ventana) ventana.close(); alertaSuave(boton, d.error); return; }
+    abrirPdf(d.pdfBase64, d.pdfNombre, ventana);
+  }
+
+  let trazos = 0;
+  function abrirFirma(id) {
+    const c = cotizacionesDe(datos).find(x => x.id === id);
+    if (!c || !firmaInfo) return;
+    trazos = 0;
+    $('#v-firmar').innerHTML = `
+      <h2 class="titulo-detalle">Aceptar su presupuesto</h2>
+      <p class="bajada">Lea los términos de apartado y anticipo. Al final le pedimos su firma.</p>
+      <div class="firmar-resumen">
+        <p class="proc" style="margin-top:0">${esc(c.procedimiento)}</p>
+        <p class="meta">Cotización ${esc(c.id)} · ${esc(fechaCorta(c.fecha))}</p>
+        <dl class="renglones" style="margin-top:14px">
+          <div><dt>Total del presupuesto</dt><dd>${pesos(c.monto)}</dd></div>
+          <div><dt>Anticipo para apartar su fecha</dt><dd>${pesos(firmaInfo.anticipo)}</dd></div>
+        </dl>
+        ${c.pdf ? `<button class="enlace" type="button" id="f-ver-cot">Ver cotización completa</button>` : ''}
+      </div>
+      <p class="seccion-t">Términos</p>
+      <div id="f-terminos">${firmaInfo.terminos.map((t, i) => `
+        <label class="termino"><input type="checkbox" data-k="${esc(t.k)}">
+          <span><strong>${i + 1}. ${esc(t.t)}</strong><span>${esc(t.p)}</span></span></label>`).join('')}
+      </div>
+      <p class="seccion-t">Su firma</p>
+      <p class="meta">Firme con su dedo dentro del recuadro.</p>
+      <div class="lienzo"><canvas id="f-pad"></canvas><div class="linea-base"></div><div class="guia-firma" id="f-guia">Firme aquí</div>
+        <button class="enlace" type="button" id="f-borrar">Borrar</button></div>
+      <p class="error" role="alert" id="e-firma"></p>
+      <button class="boton" type="button" id="b-firmar" disabled>Firmar y aceptar presupuesto</button>
+      <p class="meta" style="margin-top:14px">Su firma queda registrada con la fecha y la hora, y con la verificación de su sesión por WhatsApp.</p>`;
+    if (c.pdf) $('#f-ver-cot').onclick = e => abrirDocumento('cot:' + c.id, e.target);
+    const valida = () => {
+      const todos = [...document.querySelectorAll('#f-terminos input')].every(x => x.checked);
+      $('#b-firmar').disabled = !(todos && trazos > 0);
+    };
+    document.querySelectorAll('#f-terminos input').forEach(x => x.onchange = valida);
+    mostrar('firmar');
+
+    // Lienzo de firma
+    const pad = $('#f-pad'), ctx = pad.getContext('2d');
+    let dibujando = false, ult = null;
+    const ajustar = () => {
+      const r = pad.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+      pad.width = Math.round(r.width * dpr); pad.height = Math.round(r.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#030707';
+      trazos = 0; $('#f-guia').hidden = false; valida();
+    };
+    setTimeout(ajustar, 40);
+    const pos = e => { const r = pad.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, t: Date.now() }; };
+    pad.onpointerdown = e => { e.preventDefault(); pad.setPointerCapture(e.pointerId); dibujando = true; ult = pos(e); $('#f-guia').hidden = true; };
+    pad.onpointermove = e => {
+      if (!dibujando) return; e.preventDefault();
+      const p = pos(e), v = Math.hypot(p.x - ult.x, p.y - ult.y) / Math.max(p.t - ult.t, 1);
+      ctx.lineWidth = Math.max(1.2, Math.min(3.2, 3.4 - v * 1.4));
+      ctx.beginPath(); ctx.moveTo(ult.x, ult.y); ctx.lineTo(p.x, p.y); ctx.stroke(); ult = p;
+    };
+    pad.onpointerup = pad.onpointercancel = pad.onpointerleave = () => { if (dibujando) { dibujando = false; trazos++; valida(); } };
+    $('#f-borrar').onclick = ajustar;
+
+    $('#b-firmar').onclick = async () => {
+      const b = $('#b-firmar'); ocupado(b, true, 'Firmando…'); $('#e-firma').textContent = '';
+      const w = 600, h = Math.round(w * pad.height / pad.width), cv = document.createElement('canvas');
+      cv.width = w; cv.height = h; const x = cv.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(pad, 0, 0, w, h);
+      const d = await api('/api/firma/' + encodeURIComponent(c.id), {
+        aceptaciones: [...document.querySelectorAll('#f-terminos input')].filter(i => i.checked).map(i => i.dataset.k),
+        firmaPng: cv.toDataURL('image/png'),
+        tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || ''), pantalla: screen.width + 'x' + screen.height,
+      });
+      if (!d.ok) { ocupado(b, false, 'Firmar y aceptar presupuesto'); $('#e-firma').textContent = d.error; return; }
+      firmaInfo.estados[c.id] = { firmada: true, fechaFirma: d.fechaFirma, folio: d.folio };
+      $('#v-firmar').innerHTML = `
+        <h2 class="titulo-detalle">Presupuesto aceptado</h2>
+        <p class="bajada">${d.yaFirmada ? 'Este presupuesto ya estaba firmado.' : 'Su firma quedó registrada el ' + esc(fechaCorta(d.fechaFirma)) + '.'}
+          Su asesora le confirmará la forma de pago de su anticipo para apartar su fecha.</p>
+        ${d.pdfBase64 ? '<button class="boton" type="button" id="f-pdf">Descargar documento firmado</button>' : ''}
+        <button class="boton claro" type="button" data-ir2="cotizacion">Volver a mis cotizaciones</button>
+        ${d.hash ? `<p class="huella">Huella del documento (SHA-256): ${esc(d.hash)}</p>` : ''}`;
+      if (d.pdfBase64) $('#f-pdf').onclick = () => abrirPdf(d.pdfBase64, d.pdfNombre);
+      $('[data-ir2]').onclick = () => abrir('cotizacion');
+      window.scrollTo(0, 0);
+    };
+  }
+
   // ── 6-9. Detalle ──
   const PINTORES = {
     cotizacion() {
@@ -592,6 +727,7 @@
             <div><dt>Saldo</dt><dd>${pesos(c.saldo)}</dd></div>
           </dl>` : ''}
           ${c.pdf ? `<button class="boton claro" type="button" data-cot="${esc(c.id)}">Ver cotización completa</button>` : ''}
+          ${firmaHTML(c)}
         </div>`;
       const principal = cs[0].decidida || cs.length === 1;
       v.innerHTML = principal
@@ -599,6 +735,9 @@
         : `<p class="meta">Tiene ${cs.length} opciones para revisar con calma. Cuando decida, con gusto le ayudamos a apartar su fecha.</p>` + cs.map(c => tarjeta(c, false)).join('');
       v.innerHTML += '<p class="meta" style="margin-top:18px">Si algún monto no coincide con lo que usted pagó, escríbanos por WhatsApp y lo revisamos.</p>';
       v.querySelectorAll('[data-cot]').forEach(b => { b.onclick = () => abrirDocumento('cot:' + b.dataset.cot, b); });
+      v.querySelectorAll('[data-firmar]').forEach(b => { b.onclick = () => abrirFirma(b.dataset.firmar); });
+      v.querySelectorAll('[data-firmado]').forEach(b => { b.onclick = () => abrirFirmado(b.dataset.firmado, b); });
+      if (!firmaInfo && !firmaCargando) cargarFirma();
     },
 
     citas() {
