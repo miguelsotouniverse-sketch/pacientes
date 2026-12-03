@@ -70,6 +70,10 @@
   .prefijo { font: 500 26px/1 var(--serif); padding: 14px 10px 12px 0; color: var(--taupe-osc); }
   .campo input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 12px 0; font: 500 26px/1 var(--serif); letter-spacing: .03em; }
   .campo input:focus { outline: none; }
+  .lada { appearance: none; -webkit-appearance: none; border: 0; background: transparent; cursor: pointer; padding-right: 22px; margin-right: 8px;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: right 8px center, right 3px center; background-size: 5px 5px; background-repeat: no-repeat; }
+  .lada:focus { outline: none; color: var(--taupe); }
   .campo:focus-within { border-bottom-color: var(--taupe); }
   .codigo input { letter-spacing: .5em; font-size: 34px; }
   .error { color: var(--error); font-size: 15px; margin-top: 12px; min-height: 1.4em; }
@@ -235,7 +239,10 @@
       <p class="bajada">Su cotización, sus indicaciones, su receta y sus citas con el Dr. Miguel Soto, en un solo lugar.</p>
       <form id="f-celular" novalidate>
         <label for="tel">Su celular</label>
-        <div class="campo"><span class="prefijo" aria-hidden="true">+52</span>
+        <div class="campo"><select id="lada" class="prefijo lada" aria-label="País del celular">
+            <option value="52">🇲🇽 +52</option>
+            <option value="1">🇺🇸 +1</option>
+          </select>
           <input id="tel" name="tel" type="tel" inputmode="numeric" autocomplete="tel-national" placeholder="55 1234 5678" maxlength="14" required>
         </div>
         <p class="error" role="alert" id="e-celular"></p>
@@ -370,7 +377,7 @@
   const C = window.APP_CONFIG;
   const $ = s => document.querySelector(s);
   const GUARDA = 'ms_pac_sesion';
-  let telefono = '';
+  let telefono = '', ladaTel = '52';
   let yo = null;
   let relojReenvio = null;
 
@@ -378,7 +385,11 @@
   const leerToken = () => { try { return localStorage.getItem(GUARDA); } catch { return null; } };
   const guardarToken = t => { try { t ? localStorage.setItem(GUARDA, t) : localStorage.removeItem(GUARDA); } catch {} };
   const solo10 = v => { const d = String(v).replace(/\D/g, ''); return d.length > 10 ? d.slice(-10) : d; };
-  const formato = d => d.replace(/^(\d{2})(\d{0,4})(\d{0,4}).*/, (_, a, b, c) => [a, b, c].filter(Boolean).join(' '));
+  // México: 55 1234 5678 · EE. UU. y Canadá: 619 555 1234
+  const formato = (d, lada) => ((lada || ladaActual()) === '1'
+    ? d.replace(/^(\d{3})(\d{0,3})(\d{0,4}).*/, (_, a, b, c) => [a, b, c].filter(Boolean).join(' '))
+    : d.replace(/^(\d{2})(\d{0,4})(\d{0,4}).*/, (_, a, b, c) => [a, b, c].filter(Boolean).join(' ')));
+  const ladaActual = () => (document.getElementById('lada') || {}).value || '52';
 
   async function api(ruta, cuerpo) {
     const h = { 'Content-Type': 'application/json' };
@@ -413,17 +424,22 @@
   document.querySelectorAll('[data-ir]').forEach(b => b.addEventListener('click', () => { mostrar(b.dataset.ir); try { history.replaceState(null, '', location.pathname); } catch {} }));
 
   // ── 1. Celular ──
+  try { const l = localStorage.getItem('ms_lada'); if (l === '1' || l === '52') $('#lada').value = l; } catch {}
+  const pintaLada = () => { $('#tel').placeholder = ladaActual() === '1' ? '619 555 1234' : '55 1234 5678'; $('#tel').value = formato(solo10($('#tel').value)); };
+  pintaLada();
+  $('#lada').addEventListener('change', () => { try { localStorage.setItem('ms_lada', ladaActual()); } catch {} pintaLada(); $('#tel').focus(); });
   $('#tel').addEventListener('input', e => { e.target.value = formato(solo10(e.target.value)); $('#e-celular').textContent = ''; });
   $('#f-celular').addEventListener('submit', async e => {
     e.preventDefault();
     const t = solo10($('#tel').value);
     if (t.length !== 10) { $('#e-celular').textContent = 'Escriba su celular a 10 dígitos.'; return; }
     const b = $('#b-celular'); ocupado(b, true, 'Enviando código…');
-    const d = await api('/api/codigo', { telefono: t });
+    const lada = ladaActual();
+    const d = await api('/api/codigo', { telefono: t, lada });
     ocupado(b, false, 'Recibir código por WhatsApp');
     if (!d.ok) { $('#e-celular').textContent = d.error; return; }
-    telefono = t;
-    $('#t-codigo').textContent = `Si +52 ${formato(t)} está registrado con nosotros, le llegará un mensaje de WhatsApp con su código. Vence en 10 minutos.`;
+    telefono = t; ladaTel = lada;
+    $('#t-codigo').textContent = `Si +${lada} ${formato(t, lada)} está registrado con nosotros, le llegará un mensaje de WhatsApp con su código. Vence en 10 minutos.`;
     $('#cod').value = ''; $('#e-codigo').textContent = '';
     iniciarReenvio();
     mostrar('codigo');
@@ -437,7 +453,7 @@
     pinta(); relojReenvio = setInterval(() => { s--; pinta(); if (s <= 0) clearInterval(relojReenvio); }, 1000);
   }
   $('#b-reenviar').addEventListener('click', async () => {
-    const d = await api('/api/codigo', { telefono });
+    const d = await api('/api/codigo', { telefono, lada: ladaTel });
     $('#e-codigo').textContent = d.ok ? '' : d.error;
     if (d.ok) iniciarReenvio();
   });
